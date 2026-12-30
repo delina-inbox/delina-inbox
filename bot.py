@@ -3,7 +3,7 @@ import os
 import sqlite3
 import logging
 
-from telegram import Update
+from telegram import Update, ReplyKeyboardMarkup
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
@@ -18,6 +18,13 @@ DB_PATH = os.getenv("DB_PATH", "delina.sqlite3")
 
 logging.basicConfig(level=logging.INFO)
 
+MENU = ReplyKeyboardMarkup(
+    [
+        ["✉️ ارسال پیام"],
+        ["🖤 راهنما"],
+    ],
+    resize_keyboard=True,
+)
 
 def db():
     conn = sqlite3.connect(DB_PATH)
@@ -35,20 +42,40 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user.id == ADMIN_ID:
         await update.message.reply_text(
-            "Welcome to Delina Inbox 🖤\n"
-            "برای پاسخ به ممبر، روی پیام دریافتی Reply کن."
+            "DELINA INBOX 🖤\n\n"
+            "برای پاسخ، روی پیام دریافتی Reply کن."
         )
     else:
         await update.message.reply_text(
-            "Welcome to Delina 🖤\n\n"
-            "پیامت رو بفرست تا به Delina منتقل بشه.\n"
-            "نام و آیدی تلگرامت برای مدیر ربات نمایش داده می‌شه."
+            "🖤 DELINA\n\n"
+            "حرف‌هات رو بفرست؛\n"
+            "اینجا سکوت نمی‌مونه.",
+            reply_markup=MENU
         )
 
 
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"Your Telegram ID: {update.effective_user.id}"
+    )
+
+
+async def send_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "🖤 منتظرم...\n"
+        "پیامت رو بفرست.",
+        reply_markup=MENU
+    )
+
+
+async def guide(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "🖤 راهنمای Delina\n\n"
+        "✉️ ارسال پیام رو انتخاب کن.\n"
+        "پیامت رو بنویس و بفرست.\n\n"
+        "پیام مستقیماً به Delina می‌رسه.\n"
+        "پاسخ رو هم همین‌جا دریافت می‌کنی.",
+        reply_markup=MENU
     )
 
 
@@ -59,7 +86,6 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not message or not user:
         return
 
-    # Admin replies to a received message
     if user.id == ADMIN_ID:
         if message.reply_to_message:
             conn = db()
@@ -76,34 +102,30 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         from_chat_id=message.chat_id,
                         message_id=message.message_id
                     )
-                    await message.reply_text("پیامت ارسال شد 🖤")
+                    await message.reply_text("🖤 ارسال شد.")
                 except Exception:
-                    await message.reply_text("ارسال پیام ناموفق بود.")
+                    await message.reply_text("ارسال ناموفق بود.")
         return
 
-    # Send sender information to admin
     username = f"@{user.username}" if user.username else "ندارد"
-    full_name = user.full_name
 
     await context.bot.send_message(
         chat_id=ADMIN_ID,
         text=(
-            "📩 پیام جدید در DÉL INBOX\n\n"
-            f"نام: {full_name}\n"
-            f"Username: {username}\n"
+            "🖤 NEW MESSAGE | DELINA\n\n"
+            f"نام: {user.full_name}\n"
+            f"آیدی: {username}\n"
             f"User ID: {user.id}\n\n"
-            "برای پاسخ، روی پیام اصلی زیر Reply کن."
+            "برای پاسخ، روی پیام اصلی Reply کن."
         )
     )
 
-    # Copy original message to admin
     sent = await context.bot.copy_message(
         chat_id=ADMIN_ID,
         from_chat_id=message.chat_id,
         message_id=message.message_id
     )
 
-    # Save reply mapping
     conn = db()
     conn.execute(
         "INSERT OR REPLACE INTO messages VALUES (?, ?)",
@@ -112,7 +134,10 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
     conn.commit()
     conn.close()
 
-    await message.reply_text("پیامت به Delina رسید 🖤")
+    await message.reply_text(
+        "🖤 پیامت رسید.",
+        reply_markup=MENU
+    )
 
 
 def main():
@@ -122,6 +147,21 @@ def main():
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("myid", myid))
+
+    app.add_handler(
+        MessageHandler(
+            filters.Regex("^✉️ ارسال پیام$"),
+            send_prompt
+        )
+    )
+
+    app.add_handler(
+        MessageHandler(
+            filters.Regex("^🖤 راهنما$"),
+            guide
+        )
+    )
+
     app.add_handler(
         MessageHandler(filters.ALL & ~filters.COMMAND, receive)
     )
