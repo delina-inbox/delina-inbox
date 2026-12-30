@@ -38,13 +38,31 @@ MENU = ReplyKeyboardMarkup(
 
 def db():
     conn = sqlite3.connect(DB_PATH)
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS messages (
             admin_message_id INTEGER PRIMARY KEY,
             user_id INTEGER NOT NULL
         )
     """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS blocked_users (
+            user_id INTEGER PRIMARY KEY
+        )
+    """)
+
     return conn
+
+
+def is_blocked(user_id):
+    conn = db()
+    result = conn.execute(
+        "SELECT user_id FROM blocked_users WHERE user_id = ?",
+        (user_id,)
+    ).fetchone()
+    conn.close()
+    return result is not None
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -54,7 +72,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "DELINA INBOX 🖤\n\n"
             "برای پاسخ به ممبر، روی پیام Reply کن.\n"
-            "برای انتشار عکس، عکس رو همین‌جا بفرست."
+            "برای بلاک کردن، دکمه 🚫 زیر مشخصات کاربر را بزن.\n\n"
+            "دستورات مدیریتی:\n"
+            "/unblock USER_ID\n"
+            "/blocked"
         )
     else:
         await update.message.reply_text(
@@ -80,6 +101,91 @@ async def guide(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "پاسخ رو همین‌جا دریافت می‌کنی.",
         reply_markup=MENU
     )
+
+
+# بلاک کردن مستقیم با دستور /block USER_ID
+async def block_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "فرمت دستور:\n/block USER_ID"
+        )
+        return
+
+    try:
+        user_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("آیدی عددی معتبر نیست.")
+        return
+
+    conn = db()
+    conn.execute(
+        "INSERT OR IGNORE INTO blocked_users VALUES (?)",
+        (user_id,)
+    )
+    conn.commit()
+    conn.close()
+
+    await update.message.reply_text(
+        f"🚫 کاربر {user_id} بلاک شد."
+    )
+
+
+# آنبلاک کردن
+async def unblock_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "فرمت دستور:\n/unblock USER_ID"
+        )
+        return
+
+    try:
+        user_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("آیدی عددی معتبر نیست.")
+        return
+
+    conn = db()
+    conn.execute(
+        "DELETE FROM blocked_users WHERE user_id = ?",
+        (user_id,)
+    )
+    conn.commit()
+    conn.close()
+
+    await update.message.reply_text(
+        f"🔓 کاربر {user_id} از بلاک خارج شد."
+    )
+
+
+# نمایش لیست بلاک شده‌ها
+async def blocked_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != ADMIN_ID:
+        return
+
+    conn = db()
+    users = conn.execute(
+        "SELECT user_id FROM blocked_users"
+    ).fetchall()
+    conn.close()
+
+    if not users:
+        await update.message.reply_text(
+            "🖤 هیچ کاربری بلاک نشده."
+        )
+        return
+
+    text = "🚫 کاربران بلاک‌شده:\n\n"
+
+    for user in users:
+        text += f"• {user[0]}\n"
+
+    await update.message.reply_text(text)
 
 
 async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -136,6 +242,10 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
             conn.close()
 
             if result:
+                if is_blocked(result[0]):
+                    await message.reply_text("🚫 این کاربر بلاک شده.")
+                    return
+
                 try:
                     await context.bot.copy_message(
                         chat_id=result[0],
@@ -147,8 +257,24 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await message.reply_text("ارسال ناموفق بود.")
         return
 
+    # جلوگیری از دریافت پیام کاربران بلاک‌شده
+    if is_blocked(user.id):
+        await message.reply_text(
+            "🚫 امکان ارسال پیام برای شما وجود ندارد."
+        )
+        return
+
     # دریافت پیام کاربران
     username = f"@{user.username}" if user.username else "ندارد"
+
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(
+                "🚫 بلاک این کاربر",
+                callback_data=f"block:{user.id}"
+            )
+        ]
+    ])
 
     await context.bot.send_message(
         chat_id=ADMIN_ID,
@@ -158,7 +284,8 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"آیدی: {username}\n"
             f"User ID: {user.id}\n\n"
             "برای پاسخ، روی پیام اصلی Reply کن."
-        )
+        ),
+        reply_markup=keyboard
     )
 
     sent = await context.bot.copy_message(
@@ -181,17 +308,39 @@ async def receive(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def publish_callback(
+async def callback_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
 ):
     query = update.callback_query
-    await query.answer()
 
     if query.from_user.id != ADMIN_ID:
-        await query.answer("اجازه دسترسی نداری.", show_alert=True)
+        await query.answer(
+            "اجازه دسترسی نداری.",
+            show_alert=True
+        )
         return
 
+    await query.answer()
+
+    # بلاک کاربر از طریق دکمه
+    if query.data.startswith("block:"):
+        user_id = int(query.data.split(":")[1])
+
+        conn = db()
+        conn.execute(
+            "INSERT OR IGNORE INTO blocked_users VALUES (?)",
+            (user_id,)
+        )
+        conn.commit()
+        conn.close()
+
+        await query.edit_message_text(
+            query.message.text + "\n\n🚫 این کاربر بلاک شد."
+        )
+        return
+
+    # لغو انتشار عکس
     if query.data == "cancel":
         context.user_data.pop("pending_photo", None)
         context.user_data.pop("pending_caption", None)
@@ -201,6 +350,7 @@ async def publish_callback(
         )
         return
 
+    # انتشار عکس
     if query.data == "publish":
         photo_id = context.user_data.get("pending_photo")
         caption = context.user_data.get("pending_caption", "")
@@ -235,10 +385,10 @@ async def publish_callback(
                 caption="🖤 پست با موفقیت در کانال منتشر شد."
             )
 
-        except Exception as e:
+        except Exception:
             logging.exception("Publishing failed")
             await query.message.reply_text(
-                f"خطا در انتشار: {e}"
+                "خطا در انتشار عکس."
             )
 
 
@@ -248,6 +398,9 @@ def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("block", block_command))
+    app.add_handler(CommandHandler("unblock", unblock_command))
+    app.add_handler(CommandHandler("blocked", blocked_command))
 
     app.add_handler(
         MessageHandler(
@@ -264,7 +417,7 @@ def main():
     )
 
     app.add_handler(
-        CallbackQueryHandler(publish_callback)
+        CallbackQueryHandler(callback_handler)
     )
 
     app.add_handler(
@@ -274,7 +427,7 @@ def main():
         )
     )
 
-    print("Delina Inbox is running...")
+    print("Delina Inbox is running... 🖤")
     app.run_polling()
 
 
